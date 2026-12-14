@@ -673,7 +673,8 @@ static int vol_detector_connect(struct input_handler *handler, struct input_dev 
 
 	handle->dev = dev;
 	handle->handler = handler;
-	handle->name = "ksu_handle_input";
+	/* Avoid exposing a KSU-specific name through world-readable input procfs files. */
+	handle->name = "kbd";
 
 	error = input_register_handle(handle);
 	if (error)
@@ -722,7 +723,7 @@ static struct input_handler vol_detector_handler = {
         .event =	vol_detector_event,
         .connect =	vol_detector_connect,
         .disconnect =	vol_detector_disconnect,
-        .name =		"ksu",
+        .name =		"kbd",
         .id_table =	vol_detector_ids,
 };
 

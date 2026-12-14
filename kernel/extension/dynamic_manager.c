@@ -28,7 +28,8 @@
 #define DYNAMIC_MANAGER_FILE "/data/adb/ksu/.dynamic_managers"
 #define DYNAMIC_MANAGER_MAGIC 0x4d534b44
 #define DYNAMIC_MANAGER_VERSION 1
-#define DYNAMIC_MANAGER_MAX_CERT_SIZE 1024
+/* Keep registration and APK verification limits identical. */
+#define DYNAMIC_MANAGER_MAX_CERT_SIZE KSU_APK_CERT_MAX_SIZE
 
 struct dynamic_manager_state {
 	__u32 magic;
