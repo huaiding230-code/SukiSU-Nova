@@ -4,7 +4,7 @@
 
 The tree is organized by responsibility:
 
-- `core/` — `core/init.c` is the single translation unit and module entry.
+- `core/` — `core/init.c` is the entry translation unit; `unity.h` orders the included code fragments, while `boot.c` and `module.c` hold init and module metadata.
 - `include/` — shared headers; `prelude.h` is the common include prelude.
 - `compat/` — compatibility headers retained from the original baseline.
 - `external/` — vendored third-party code (`chibihash64.h`).
@@ -17,7 +17,7 @@ The tree is organized by responsibility:
 - `extension/` — optional extension implementations.
 - `legacy/` — unreferenced experiments retained for reference; not included by the build.
 
-The unity translation unit keeps its include order in `core/init.c`; add source fragments there in the appropriate order and do not list fragments as separate objects in Kbuild.
+The unity translation unit keeps its include order in `core/unity.h`; add source fragments there in the appropriate order and do not list fragments as separate objects in Kbuild.
 
 ## differences
 
