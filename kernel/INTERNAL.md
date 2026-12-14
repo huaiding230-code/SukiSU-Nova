@@ -1,4 +1,24 @@
 # Quirks / Adaptations
+
+## layout
+
+The tree is organized by responsibility:
+
+- `core/` — `core/init.c` is the single translation unit and module entry.
+- `include/` — shared headers; `prelude.h` is the common include prelude.
+- `compat/` — compatibility headers retained from the original baseline.
+- `external/` — vendored third-party code (`chibihash64.h`).
+- `hook/` — syscall-table, branch-link, and LSM hook backends, grouped by architecture.
+- `infra/` — generic plumbing such as the event queue, file wrapper, mount namespace, and kallsyms helpers.
+- `feature/` — user-visible features and helpers, including AVC audit and hosts redirection.
+- `manager/`, `policy/`, `preinit/`, and `runtime/` — manager identity, policy, first-stage runner, and boot/ksud integration.
+- `selinux/` — existing policy loading, rules, and selinuxfs implementation; this directory is unchanged by the layout update.
+- `sulog/` and `supercall/` — event logging and syscall dispatch.
+- `extension/` — optional extension implementations.
+- `legacy/` — unreferenced experiments retained for reference; not included by the build.
+
+The unity translation unit keeps its include order in `core/init.c`; add source fragments there in the appropriate order and do not list fragments as separate objects in Kbuild.
+
 ## differences
 
 ### C-style
