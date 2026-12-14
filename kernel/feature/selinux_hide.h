@@ -18,6 +18,9 @@
 
 void ksu_selinux_hide_init();
 void ksu_selinux_hide_exit();
+#ifdef CONFIG_KSU_SUSFS
+void ksu_susfs_selinux_hide_init(void);
+#endif
 
 static int sepol_expected_argc(u32 cmd);
 
@@ -209,91 +212,287 @@ static noinline void ksu_add_shit_to_list(u32 cmd, const char *args[])
 	return;
 }
 
-static __always_inline bool ksu_should_destroy_context(char *str, size_t limit, const bool types_only)
+/*
+ * The stock selinuxfs parsers are very narrow:
+ *
+ *   /context  security_context_to_sid(state, buf, size) parses the first
+ *             NUL-terminated context string and ignores anything behind it.
+ *   /access   sscanf(buf, "%s %s %hu", ...) consumes exactly source, target
+ *             and class and ignores every trailing token.
+ *
+ * Matching raw buffers like the old helper did made those ignored bytes
+ * observable: a hidden token in an access tail or behind a context NUL was
+ * rejected where stock accepts it.  Keep the same token boundaries here and
+ * poison the hidden token's type name in place instead of returning an early
+ * error.  The stock handler then fails with its own -EINVAL after the
+ * transaction has already been consumed, exactly like a stock invalid query.
+ */
+enum ksu_hide_query_mode {
+	KSU_HIDE_QUERY_LABEL,
+	KSU_HIDE_QUERY_ACCESS,
+	KSU_HIDE_QUERY_PAIR,
+	KSU_HIDE_QUERY_TRANS,
+	/*
+	 * Full label scan for the transaction_ops write wrapper.  Unlike
+	 * KSU_HIDE_QUERY_LABEL it is never downgraded to the first whitespace
+	 * token by CONFIG_KSU_SUSFS, because SUSFS parses the whole context
+	 * string up to its first NUL.
+	 */
+	KSU_HIDE_QUERY_LABEL_STRICT,
+};
+
+struct ksu_hide_token {
+	const char *start;
+	size_t len;
+};
+
+static __always_inline bool ksu_hide_is_space(char ch)
 {
-	if (!str)
+	return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\v' ||
+	       ch == '\f' || ch == '\r';
+}
+
+/* Mirror sscanf("%s") / the context parser: skip leading space, stop at
+ * whitespace or NUL.  The bytes after that boundary are not part of the
+ * parser's input and must never influence the decision.
+ */
+static __always_inline bool ksu_hide_next_token(const char *str, size_t limit,
+						size_t *cursor,
+						struct ksu_hide_token *token)
+{
+	size_t pos = *cursor;
+
+	while (pos < limit && ksu_hide_is_space(str[pos]))
+		pos++;
+
+	if (pos >= limit || str[pos] == '\0')
 		return false;
 
-	kick_all_cpus_sync();
-{ // scope++
-	struct ksu_hide_buf *type_buf __cleanup(ksu_selinux_hide_put_buf) = ksu_selinux_hide_get_buf(&ksu_hide_type_list);
+	token->start = str + pos;
+	while (pos < limit && str[pos] != '\0' && !ksu_hide_is_space(str[pos]))
+		pos++;
+
+	token->len = (size_t)((str + pos) - token->start);
+	*cursor = pos;
+	return token->len > 0;
+}
+
+static __always_inline bool ksu_hide_token_contains(const struct ksu_hide_token *token,
+						    const char *entry)
+{
+	size_t entry_len = strlen(entry);
+
+	return token->len >= entry_len &&
+	       strnstr(token->start, entry, token->len) != NULL;
+}
+
+/* Turn :ksu: into :inv: and :ksu_file: into :inv_file:, so the hidden
+ * context reaches the same policy lookup and failure point as the timing
+ * probe's equal-length invalid control.  Other hidden type names get the
+ * first character replaced with a valid letter; a leading underscore is
+ * avoided because it is unnecessary and makes the poisoned name look
+ * different from an ordinary unknown type to readers of the policy.
+ */
+static __always_inline bool ksu_hide_token_poison(struct ksu_hide_token *token,
+						  const char *entry)
+{
+	size_t entry_len = strlen(entry);
+	const char *hit = strnstr(token->start, entry, token->len);
+
+	if (!hit || entry_len < 3)
+		return false;
+
+	char *type = (char *)(hit + 1);
+
+#ifdef CONFIG_KSU_SUSFS
+	/*
+	 * Keep the pre-timing-fix poison target on the SUSFS inline-hook path.
+	 * The SUSFS parser has its own copy of string_to_context_struct(), and
+	 * a policy-defined "inv" type would turn the poisoned context into a
+	 * valid one there.  The old "_su"/"_su_file" spelling is deliberately
+	 * not a legal SELinux type and is guaranteed to fail stock parsing.
+	 */
+	if (type[0] != '_')
+		type[0] = '_';
+	else if (entry_len > 3 && type[1] != ':')
+		type[1] = '_';
+#else
+	if (entry_len == sizeof(":ksu:") - 1 && !strcmp(entry, ":ksu:")) {
+		memcpy(type, "inv", sizeof("inv") - 1);
+	} else if (entry_len == sizeof(":ksu_file:") - 1 &&
+		   !strcmp(entry, ":ksu_file:")) {
+		memcpy(type, "inv_file", sizeof("inv_file") - 1);
+	} else {
+		type[0] = type[0] == 'x' ? 'q' : 'x';
+	}
+#endif
+
+	return true;
+}
+
+static __always_inline bool ksu_hide_type_filter(struct ksu_hide_token *token,
+						 bool poison)
+{
+	struct ksu_hide_buf *type_buf __cleanup(ksu_selinux_hide_put_buf) =
+		ksu_selinux_hide_get_buf(&ksu_hide_type_list);
+	bool hit = false;
+
 	if (unlikely(!type_buf))
-		goto check_rule;
+		return false;
 
 	size_t offset = 0;
-	while (type_buf->len > offset) {
-		const char *current_entry = type_buf->data + offset;
+	while (offset < type_buf->len) {
+		const char *entry = type_buf->data + offset;
 
-		if (strnstr(str, current_entry, limit))
-			return true;
-
-		offset = offset + strlen(current_entry) + 1;
+		if (ksu_hide_token_contains(token, entry)) {
+			if (poison)
+				ksu_hide_token_poison(token, entry);
+			hit = true;
+#ifdef CONFIG_KSU_SUSFS
+			/*
+			 * Full-list scanning was added only to make the non-SUSFS
+			 * timing pair do identical work.  SUSFS has no KSU context
+			 * parser hook, so preserve the old early-exit there.
+			 */
+			break;
+#endif
+		}
+		offset += strlen(entry) + 1;
 	}
-} // scope--
 
-check_rule:
-	if (types_only)
-		return false;
+	return hit;
+}
 
-	// double strstr
-	const char *str2 = strnchr(str, limit, ' ');
-	if (!str2)
-		return false;
+static __always_inline bool ksu_hide_rule_filter(struct ksu_hide_token *src,
+						 struct ksu_hide_token *tgt,
+						 bool poison)
+{
+	struct ksu_hide_buf *rule_buf __cleanup(ksu_selinux_hide_put_buf) =
+		ksu_selinux_hide_get_buf(&ksu_hide_rule_list);
+	bool hit = false;
 
-{ // scope++
-	struct ksu_hide_buf *rule_buf __cleanup(ksu_selinux_hide_put_buf) = ksu_selinux_hide_get_buf(&ksu_hide_rule_list);
 	if (unlikely(!rule_buf))
 		return false;
-	
+
 	size_t offset = 0;
-	while (rule_buf->len > offset) {
+	while (offset < rule_buf->len) {
 		const char *src_rule = rule_buf->data + offset;
 		size_t src_sz = strlen(src_rule) + 1;
 
 		const char *tgt_rule = src_rule + src_sz;
 		size_t tgt_sz = strlen(tgt_rule) + 1;
 
-		if (strnstr(str, src_rule, str2 - str) && strnstr(str2, tgt_rule, limit - (str2 - str)))
-			return true;
+		if (ksu_hide_token_contains(src, src_rule) &&
+		    ksu_hide_token_contains(tgt, tgt_rule)) {
+			if (poison)
+				ksu_hide_token_poison(src, src_rule);
+			hit = true;
+			break;
+		}
 
-		offset = offset + src_sz + tgt_sz;
+		offset += src_sz + tgt_sz;
 	}
-} // scope--
+
+	return hit;
+}
+
+/* Returns true when this query names a hidden type or rule.  With poison set
+ * the matching token is rewritten in place.
+ *
+ * Label writes are special: stock security_context_to_sid() consumes the
+ * whole string up to the first NUL, not just the first whitespace token.
+ * Scan the same span for every label write so a context that carries a
+ * hidden type after a space is still hidden, and so the A/B timing probes
+ * execute exactly the same byte count for payloads that differ only in
+ * their leading newline.
+ */
+static __always_inline bool ksu_hide_filter(const char *str, size_t limit,
+					    enum ksu_hide_query_mode mode,
+					    bool poison)
+{
+	struct ksu_hide_token src, tgt, cls, task;
+	size_t cursor = 0;
+	size_t index = 0;
+
+	if (!str || !limit)
+		return false;
+
+	if (mode == KSU_HIDE_QUERY_LABEL_STRICT) {
+		struct ksu_hide_token whole = {
+			.start = str,
+			.len = strnlen(str, limit),
+		};
+
+		if (!whole.len)
+			return false;
+		return ksu_hide_type_filter(&whole, poison);
+	}
+
+#ifdef CONFIG_KSU_SUSFS
+	/*
+	 * The SUSFS inline path never reaches the KSU context parser hook,
+	 * so keep the stock-token behavior there and avoid changing the
+	 * setprocattr/setxattr filter semantics of that backend.
+	 */
+	if (mode == KSU_HIDE_QUERY_LABEL) {
+		struct ksu_hide_token label;
+		if (!ksu_hide_next_token(str, limit, &cursor, &label))
+			return false;
+		return ksu_hide_type_filter(&label, poison);
+	}
+#else
+	if (mode == KSU_HIDE_QUERY_LABEL) {
+		struct ksu_hide_token whole = {
+			.start = str,
+			.len = strnlen(str, limit),
+		};
+
+		if (!whole.len)
+			return false;
+		return ksu_hide_type_filter(&whole, poison);
+	}
+#endif
+
+	if (!ksu_hide_next_token(str, limit, &cursor, &src))
+		return false;
+
+	if (!ksu_hide_next_token(str, limit, &cursor, &tgt))
+		return false;
+
+	if (mode == KSU_HIDE_QUERY_ACCESS || mode == KSU_HIDE_QUERY_TRANS) {
+		if (!ksu_hide_next_token(str, limit, &cursor, &cls))
+			return false;
+
+		/* sscanf("%hu") needs a sign-optional decimal class.  Without
+		 * one the stock handler fails before resolving a context, so
+		 * there is nothing to hide in this write.
+		 */
+		if (cls.start[0] == '+' || cls.start[0] == '-')
+			index++;
+		if (index >= cls.len || cls.start[index] < '0' ||
+		    cls.start[index] > '9')
+			return false;
+	}
+
+	/* /validatetrans parses old, new, class, task in that order.  The
+	 * fourth token is the task context and stock resolves it too.
+	 */
+	if (mode == KSU_HIDE_QUERY_TRANS &&
+	    !ksu_hide_next_token(str, limit, &cursor, &task))
+		return false;
+
+	if (ksu_hide_type_filter(&src, poison))
+		return true;
+	if (ksu_hide_type_filter(&tgt, poison))
+		return true;
+
+	if (mode == KSU_HIDE_QUERY_TRANS)
+		return ksu_hide_type_filter(&task, poison);
+
+	if (mode == KSU_HIDE_QUERY_ACCESS)
+		return ksu_hide_rule_filter(&src, &tgt, poison);
+
 	return false;
-}
-
-static __always_inline void replace_after_second_colon(char *str, size_t bound)
-{
-	if (!str)
-		return;
-
-	const char *first = __builtin_memchr(str, ':', bound);
-	if (!first)
-		return;
-
-	char *second = __builtin_memchr(first, ':', bound - (first - str));
-	if (!second || !second[1] || !second[2])
-		return;
-
-	if (second[2] != '6')
-		second[2] = '6';
-	else
-		second[2] = '7';
-}
-
-static noinline void do_useless_alloc(size_t sz)
-{
-	volatile uint32_t random = get_random_u32();
-	volatile uint8_t *s = (volatile uint8_t *)&random;
-	volatile int n = ((s[0] ?: 64) + (s[1] ?: 32) + (s[2] ?: 16) + (s[3] ?: 8)) / 2;
-	volatile char *stack = __builtin_alloca(n);
-
-	if (sz > 256)
-		sz = 256;
-
-	volatile char *heap __zoffstack(sz * 4 + n);
-	memset_explicit(heap, s[0], sz * 4 + n);
-	memset_explicit(stack, s[1], n);
 }
 
 #endif
