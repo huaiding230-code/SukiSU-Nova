@@ -45,14 +45,23 @@ kill_seccomp:
 extern u32 susfs_zygote_sid;
 extern u32 susfs_zygote_next_sid;
 extern int ksu_handle_umount_from_zygote(uid_t old_uid, uid_t new_uid);
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
 extern struct work_struct susfs_extra_works;
+extern bool susfs_has_sus_path_loop(void);
+#endif
 
 static inline void ksu_handle_extra_susfs_work(void)
 {
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+	/* No LOOP paths configured: avoid unnecessary workqueue scheduling. */
+	if (!susfs_has_sus_path_loop())
+		return;
+
 	if (work_pending(&susfs_extra_works))
 		return;
 
 	schedule_work(&susfs_extra_works);
+#endif
 }
 
 static int handle_zygote_setresuid(uid_t ruid)
