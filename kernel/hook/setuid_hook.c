@@ -1,3 +1,17 @@
+#ifdef CONFIG_COMPAT
+#define KSU_COMPAT_NR_REBOOT 88
+#endif
+static inline void ksu_seccomp_allow_reboot_cache(struct seccomp_filter *filter)
+{
+#ifdef CONFIG_COMPAT
+	if (is_compat_task()) {
+		ksu_seccomp_allow_cache(filter, KSU_COMPAT_NR_REBOOT, true);
+		return;
+	}
+#endif
+	ksu_seccomp_allow_cache(filter, __NR_reboot, false);
+}
+
 static __always_inline void ksu_handle_setresuid_cred(struct cred *new, const struct cred *old)
 {
 	if (!new || !old)
@@ -10,28 +24,34 @@ static __always_inline void ksu_handle_setresuid_cred(struct cred *new, const st
 	if (unlikely(!!old_uid))
 		return;
 
+	clear_thread_flag(TIF_KSU_MANAGED);
+
 	if (IS_ENABLED(CONFIG_KSU_DEBUG))
 		pr_info("handle_setresuid from %d to %d\n", old_uid, new_uid);
 
-	// we dont have those new fancy things upstream has
-	// lets just do the original thing where we disable seccomp
-	if (unlikely(is_uid_manager(new_uid)))
-		goto install_ksu_fd;
+	if (unlikely(is_uid_manager(new_uid))) {
+		spin_lock_irq(&current->sighand->siglock);
+		ksu_seccomp_allow_reboot_cache(current->seccomp.filter);
+		set_thread_flag(TIF_KSU_MANAGED);
+		spin_unlock_irq(&current->sighand->siglock);
+		pr_info("install fd for manager: %d\n", new_uid);
+		ksu_install_fd();
+		return;
+	}
 
-	if (ksu_is_allow_uid_for_current(new_uid))
-		goto kill_seccomp;
+	if (ksu_is_allow_uid_for_current(new_uid)) {
+		if (current->seccomp.mode == SECCOMP_MODE_FILTER &&
+		    current->seccomp.filter) {
+			spin_lock_irq(&current->sighand->siglock);
+			ksu_seccomp_allow_reboot_cache(current->seccomp.filter);
+			spin_unlock_irq(&current->sighand->siglock);
+		}
+		set_thread_flag(TIF_KSU_MANAGED);
+		return;
+	}
 
 	// Handle kernel umount
 	ksu_handle_umount(new, old);
-	return;
-
-install_ksu_fd:
-	pr_info("install fd for manager: %d\n", new_uid);
-	ksu_install_fd();
-
-kill_seccomp:
-	disable_seccomp();
-	set_thread_flag(TIF_KSU_MANAGED); // sucompat fast-path
 	return;
 }
 
@@ -45,27 +65,19 @@ kill_seccomp:
 extern u32 susfs_zygote_sid;
 extern u32 susfs_zygote_next_sid;
 extern int ksu_handle_umount_from_zygote(uid_t old_uid, uid_t new_uid);
-#ifdef CONFIG_KSU_SUSFS_SUS_PATH
 extern struct work_struct susfs_extra_works;
-extern bool susfs_has_sus_path_loop(void);
-#endif
 
 static inline void ksu_handle_extra_susfs_work(void)
 {
-#ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	/* No LOOP paths configured: avoid unnecessary workqueue scheduling. */
-	if (!susfs_has_sus_path_loop())
-		return;
-
 	if (work_pending(&susfs_extra_works))
 		return;
 
 	schedule_work(&susfs_extra_works);
-#endif
 }
 
 static int handle_zygote_setresuid(uid_t ruid)
 {
+	clear_thread_flag(TIF_KSU_MANAGED);
 	// Check if spawned process is isolated service first, and force to do umount if so
 	if (is_isolated_process(ruid)) {
 		susfs_set_current_proc_no_su();
@@ -76,9 +88,12 @@ static int handle_zygote_setresuid(uid_t ruid)
 	// - Since ksu manager app uid is excluded in allow_list_arr, so ksu_uid_should_umount(manager_uid)
 	//   will always return true, that's why we need to explicitly check if new_uid belongs to
 	//   ksu manager.
-	// - Disable seccomp restriction for KSU manager since running with "su" will disable seccomp anyway
+	// Keep Seccomp active and add reboot to the shared filter action-cache.
 	if (likely(ksu_is_manager_appid_valid()) && unlikely(is_uid_manager(ruid))) {
-		disable_seccomp();
+		spin_lock_irq(&current->sighand->siglock);
+		ksu_seccomp_allow_reboot_cache(current->seccomp.filter);
+		set_thread_flag(TIF_KSU_MANAGED);
+		spin_unlock_irq(&current->sighand->siglock);
 		pr_info("install fd for manager: %d\n", ruid);
 		ksu_install_fd();
 		return 0;
@@ -92,9 +107,15 @@ static int handle_zygote_setresuid(uid_t ruid)
 		goto do_umount;
 	}
 
-	// Disable seccomp restriction for root allowed apps since running with "su" will disable seccomp anyway
+	// Keep Seccomp active and add reboot to the shared filter action-cache.
 	if (ksu_is_allow_uid_for_current(ruid)) {
-		disable_seccomp();
+		if (current->seccomp.mode == SECCOMP_MODE_FILTER &&
+		    current->seccomp.filter) {
+			spin_lock_irq(&current->sighand->siglock);
+			ksu_seccomp_allow_reboot_cache(current->seccomp.filter);
+			spin_unlock_irq(&current->sighand->siglock);
+		}
+		set_thread_flag(TIF_KSU_MANAGED);
 		return 0;
 	}
 
@@ -113,6 +134,7 @@ do_umount:
 
 static int handle_zygote_next_setresuid(uid_t ruid)
 {
+	clear_thread_flag(TIF_KSU_MANAGED);
 	// Check if spawned process is isolated service first, and force to do umount if so
 	if (is_isolated_process(ruid)) {
 		susfs_set_current_proc_no_su();
@@ -124,9 +146,12 @@ static int handle_zygote_next_setresuid(uid_t ruid)
 	// - Since ksu manager app uid is excluded in allow_list_arr, so ksu_uid_should_umount(manager_uid)
 	//   will always return true, that's why we need to explicitly check if new_uid belongs to
 	//   ksu manager.
-	// - Disable seccomp restriction for KSU manager since running with "su" will disable seccomp anyway
+	// Keep Seccomp active and add reboot to the shared filter action-cache.
 	if (likely(ksu_is_manager_appid_valid()) && unlikely(is_uid_manager(ruid))) {
-		disable_seccomp();
+		spin_lock_irq(&current->sighand->siglock);
+		ksu_seccomp_allow_reboot_cache(current->seccomp.filter);
+		set_thread_flag(TIF_KSU_MANAGED);
+		spin_unlock_irq(&current->sighand->siglock);
 		pr_info("install fd for manager: %d\n", ruid);
 		ksu_install_fd();
 		return 0;
@@ -141,9 +166,15 @@ static int handle_zygote_next_setresuid(uid_t ruid)
 		goto do_susfs_work;
 	}
 
-	// Disable seccomp restriction for root allowed apps since running with "su" will disable seccomp anyway
+	// Keep Seccomp active and add reboot to the shared filter action-cache.
 	if (ksu_is_allow_uid_for_current(ruid)) {
-		disable_seccomp();
+		if (current->seccomp.mode == SECCOMP_MODE_FILTER &&
+		    current->seccomp.filter) {
+			spin_lock_irq(&current->sighand->siglock);
+			ksu_seccomp_allow_reboot_cache(current->seccomp.filter);
+			spin_unlock_irq(&current->sighand->siglock);
+		}
+		set_thread_flag(TIF_KSU_MANAGED);
 		return 0;
 	}
 

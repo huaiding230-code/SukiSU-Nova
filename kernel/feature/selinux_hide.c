@@ -53,10 +53,16 @@ static __always_inline int ksu_hide_setprocattr_inline(const char *name, void *v
 	if (!name)
 		return 0;
 
-	constexpr char c[] = "current";
-	if (!!memcmp_inline(name, c, sizeof(c)))
-		return 0;
-
+	/*
+	 * stock selinux_setprocattr() parses the value as a context for every
+	 * attribute it knows, not only for "current": exec, fscreate,
+	 * keycreate and sockcreate all go through security_context_to_sid().
+	 * Restricting the filter to "current" left attr/exec as a binary
+	 * existence oracle - writing u:r:ksu:s0 there succeeds (the SID is
+	 * cached in tsec->exec_sid) while an unknown type fails with EINVAL.
+	 * The filter rewrites nothing unless a hidden type is present, so
+	 * ordinary domain transitions are unaffected.
+	 */
 	char *str = (char *)value;
 	if (!str || !str[0])
 		return 0;
@@ -326,9 +332,43 @@ bail_out:
 // sel_open_handle_status hijack
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 4, 0) && defined(KSU_COMPAT_HAS_SELINUX_STATE)
 extern struct selinux_state selinux_state;
+#endif
+
+#ifdef MODULE
+/*
+ * selinux_kernel_status_page() lost its export on android17 GKI, so the
+ * module build cannot reference it directly (modpost: undefined!).  Resolve
+ * it through kallsyms on first use and skip the status page spoof when the
+ * symbol is unavailable, instead of failing the whole selinux_hide feature.
+ */
+static ksu_selinux_status_page_fn ksu_selinux_status_page __read_mostly = nullptr;
+static bool ksu_selinux_status_page_missing __read_mostly = false;
+
+static struct page *ksu_selinux_kernel_status_page(void)
+{
+	if (!ksu_selinux_status_page) {
+		ksu_selinux_status_page = (ksu_selinux_status_page_fn)
+			find_kernel_symbol_exact("selinux_kernel_status_page");
+		if (!ksu_selinux_status_page && !ksu_selinux_status_page_missing) {
+			ksu_selinux_status_page_missing = true;
+			pr_warn("selinux_hide: selinux_kernel_status_page not found, status spoof disabled\n");
+		}
+	}
+	if (unlikely(!ksu_selinux_status_page))
+		return nullptr;
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 4, 0) && defined(KSU_COMPAT_HAS_SELINUX_STATE)
+	return ksu_selinux_status_page(&selinux_state);
+#else
+	return ksu_selinux_status_page();
+#endif
+}
+#else
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 4, 0) && defined(KSU_COMPAT_HAS_SELINUX_STATE)
 #define ksu_selinux_kernel_status_page() selinux_kernel_status_page(&selinux_state)
 #else
 #define ksu_selinux_kernel_status_page() selinux_kernel_status_page()
+#endif
 #endif
 
 static struct page *ksu_fake_status_page __read_mostly = nullptr;

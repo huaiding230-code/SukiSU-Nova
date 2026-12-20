@@ -7,7 +7,7 @@ struct ksu_driver_context {
 static int anon_ksu_release(struct inode *inode, struct file *filp)
 {
 	kfree(filp->private_data);
-	pr_info("ksu fd released\n");
+	pr_info_once("ksu fd released\n");
 	return 0;
 }
 
@@ -55,7 +55,7 @@ static int ksu_install_fd_with_permissions(unsigned int fd_flags, unsigned long 
 	}
 
 	fd_install(fd, filp);
-	pr_info("ksu fd installed: %d for pid %d\n", fd, current->pid);
+	pr_info_once("ksu fd installed: %d for pid %d\n", fd, current->pid);
 	return fd;
 }
 
@@ -179,9 +179,17 @@ int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user 
 	void __user *arg4 = (void __user *)*arg;
 
 	if (magic2 == KSU_INSTALL_MAGIC2) {
-		int fd = ksu_install_fd();
+		int fd;
 
-		pr_info("[%d] install ksu fd: %d\n", current->pid, fd);
+		/* ksud starts as root; later requests must come from a manager UID. */
+		if (current_uid().val != 0 && !is_uid_manager(current_uid().val)) {
+			pr_warn_ratelimited("sys_reboot: rejected KSU FD request from uid %u\n",
+					    current_uid().val);
+			return -EPERM;
+		}
+		fd = ksu_install_fd();
+
+		pr_info_once("[%d] install ksu fd: %d\n", current->pid, fd);
 		if (copy_to_user((void __user *)arg4, &fd, sizeof(fd))) {
 			pr_err("install ksu fd reply err\n");
 			ksu_close_fd(fd);

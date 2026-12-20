@@ -1,3 +1,4 @@
+#include <linux/fs_struct.h>
 #if defined(CONFIG_KSU_TAMPER_SYSCALL_TABLE) || defined(CONFIG_KSU_HACK_ARM64_BRANCH_LINK)
 #define SUCOMPAT_HOOK_TYPE static __always_inline int
 #else
@@ -41,6 +42,11 @@ bool ksu_su_compat_enabled __read_mostly = true;
 static const char su_path[] = SU_PATH;
 static const char sh_path[] = SH_PATH;
 static const char ksud_path[] = KSUD_PATH;
+
+bool ksu_su_compat_is_enabled(void)
+{
+	return ksu_su_compat_active();
+}
 #else
 static bool ksu_su_compat_enabled __read_mostly = true;
 #endif
@@ -150,13 +156,18 @@ int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,
 	if (likely(memcmp(filename->name, su_path, sizeof(su_path))))
 		return -EINVAL;
 
+	if (current_chrooted()) {
+		pr_err_once("ksu_handle_execveat_sucompat: SU redirect blocked inside chroot\n");
+		return -EINVAL;
+	}
+
 	ret = escape_with_root_profile();
 	if (ret) {
 		pr_err("escape_with_root_profile() failed: %d\n", ret);
 		return -EINVAL;
 	}
 
-	pr_info("ksu_handle_execveat_sucompat: su->ksud!\n");
+	pr_info_once("ksu_handle_execveat_sucompat: su->ksud!\n");
 
 #ifdef CONFIG_KSU_FEATURE_SULOG
 	ksu_sulog_emit(KSU_SULOG_EVENT_SUCOMPAT, NULL, 0, GFP_KERNEL);
@@ -180,33 +191,69 @@ int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, voi
 	return ksu_handle_execveat_sucompat(fd, filename_ptr, argv, envp, flags);
 }
 
-int ksu_handle_faccessat(int *dfd, struct filename **filename_ptr, int *mode, int *__unused_flags)
+/*
+ * Linux 5.4 SUSFS hooks are called from syscall entry points, where the path
+ * is still a user pointer. Do not treat it as struct filename: filename is
+ * created later by the VFS path walk.
+ */
+static __always_inline bool ksu_fs_user_path_is_su(const char __user **filename_user)
 {
-	struct filename *filename = *filename_ptr;
+	char buf[sizeof(SU_PATH)] = { 0 };
+	const char __user *name;
 
-	if (unlikely(IS_ERR(filename) || filename->name == NULL))
-		return 0;
+	if (!filename_user)
+		return false;
 
-	if (likely(memcmp(filename->name, su_path, sizeof(su_path))))
-		return 0;
+	name = *filename_user;
+	if (!name)
+		return false;
 
-	pr_info("ksu_handle_faccessat: su->sh!\n");
-	memcpy_inline(filename->name, sh_path, sizeof(sh_path));
+	if (copy_from_user(buf,
+			   (const void __user *)untagged_addr((unsigned long)name),
+			   sizeof(buf)))
+		return false;
+
+	return !strcmp(buf, SU_PATH);
+}
+
+static __always_inline void ksu_sucompat_user_common_fs(
+		const char __user **filename_user, const char *syscall_name)
+{
+	if (!filename_user || !*filename_user)
+		return;
+
+	if (!ksu_su_compat_active())
+		return;
+
+	if (current_chrooted()) {
+		pr_err_once("su_compat: %s path rewrite skipped inside chroot\n",
+			    syscall_name);
+		return;
+	}
+
+	if (!ksu_fs_user_path_is_su(filename_user))
+		return;
+
+	if (!strcmp(syscall_name, "sys_faccessat"))
+		write_sulog('a');
+	else if (!strcmp(syscall_name, "sys_newfstatat"))
+		write_sulog('s');
+
+	pr_info_once("su_compat: %s su->sh!%s\n", syscall_name,
+		     is_compat_task() ? " [compat]" : "");
+	*filename_user = sh_user_path();
+}
+
+int ksu_handle_faccessat(int *dfd, const char __user **filename_user,
+			 int *mode, int *__unused_flags)
+{
+	ksu_sucompat_user_common_fs(filename_user, "sys_faccessat");
 	return 0;
 }
 
-int ksu_handle_stat(int *dfd, struct filename **filename_ptr, int *flags)
+int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags)
 {
-	struct filename *filename = *filename_ptr;
-
-	if (unlikely(IS_ERR(filename) || filename->name == NULL))
-		return 0;
-
-	if (likely(memcmp(filename->name, su_path, sizeof(su_path))))
-		return 0;
-
-	pr_info("ksu_handle_stat: su->sh!\n");
-	memcpy_inline(filename->name, sh_path, sizeof(sh_path));
+	ksu_sucompat_user_common_fs(filename_user, "sys_newfstatat");
 	return 0;
 }
 
@@ -257,7 +304,7 @@ static bool ksu_legacy_has_ksud(void)
 
 static bool ksu_legacy_escape(const char *syscall_name)
 {
-	pr_info("su_compat: %s su found\n", syscall_name);
+	pr_info_once("su_compat: %s su found\n", syscall_name);
 
 #ifdef CONFIG_KSU_FEATURE_SULOG
 	ksu_sulog_emit(KSU_SULOG_EVENT_SUCOMPAT, NULL, 0, GFP_KERNEL);
@@ -291,10 +338,10 @@ int ksu_handle_sys_execve(const char __user **filename_user, void *argv, void *e
 		return 0;
 
 	if (ksu_legacy_has_ksud()) {
-		pr_info("su_compat: sys_execve su->ksud!%s\n", is_compat_task() ? " [compat]" : "");
+		pr_info_once("su_compat: sys_execve su->ksud!%s\n", is_compat_task() ? " [compat]" : "");
 		*filename_user = ksud_user_path();
 	} else {
-		pr_info("su_compat: sys_execve su->sh!%s\n", is_compat_task() ? " [compat]" : "");
+		pr_info_once("su_compat: sys_execve su->sh!%s\n", is_compat_task() ? " [compat]" : "");
 		*filename_user = sh_user_path();
 	}
 
@@ -336,11 +383,11 @@ int ksu_legacy_execve_sucompat(const char **filename_ptr, void *argv, void *envp
 	 */
 	if (ksu_legacy_has_ksud()) {
 		constexpr char ksud[16] = KSUD_PATH;
-		pr_info("su_compat: do_execve_common su->ksud!%s\n", is_compat_task() ? " [compat]" : "");
+		pr_info_once("su_compat: do_execve_common su->ksud!%s\n", is_compat_task() ? " [compat]" : "");
 		memcpy_inline((void *)*filename_ptr, ksud, sizeof(ksud));
 	} else {
 		constexpr char sh[16] = SH_PATH;
-		pr_info("su_compat: do_execve_common su->sh!%s\n", is_compat_task() ? " [compat]" : "");
+		pr_info_once("su_compat: do_execve_common su->sh!%s\n", is_compat_task() ? " [compat]" : "");
 		memcpy_inline((void *)*filename_ptr, sh, sizeof(sh));
 	}
 
@@ -357,7 +404,7 @@ static void ksu_legacy_filename_to_sh(const char __user **filename_user, const c
 		return;
 
 	write_sulog(sulog_sym);
-	pr_info("su_compat: %s su->sh!%s\n", syscall_name, is_compat_task() ? " [compat]" : "");
+	pr_info_once("su_compat: %s su->sh!%s\n", syscall_name, is_compat_task() ? " [compat]" : "");
 	*filename_user = sh_user_path();
 }
 
@@ -436,13 +483,13 @@ static __always_inline bool is_su_allowed(const void **ptr_to_check)
 #endif // KSU_CAN_USE_JUMP_LABEL
 #endif
 
-	// put ret hot on insn pipeline
-	if (likely(ksu_is_seccomp_enabled()))
-		return false;
-
 	// pass through tagged task from setuid hook
 	if (test_thread_flag(TIF_KSU_MANAGED))
 		goto check_ptr;
+
+	// 未标记为 KSU 管理的进程继续遵守原有 Seccomp 限制。
+	if (likely(ksu_is_seccomp_enabled()))
+		return false;
 
 #ifdef CONFIG_KSU_ENABLE_FULL_UID_CHECKS
 	if (!ksu_is_allow_uid_for_current(current_uid().val))
@@ -602,7 +649,7 @@ static noinline int ksyscall_execve_ksud(const char *fn_name, void ***u_argv, vo
 	if (likely(!is_compat_task())) 
 		goto ksyscall_exec;
 
-	pr_info("su_compat: %s su->ksud! [compat]\n", fn_name);
+	pr_info_once("su_compat: %s su->ksud! [compat]\n", fn_name);
 
 	// now extend the pointers
 	uintptr_t *m_argv = (uintptr_t *)(mmap_page + 1024);
@@ -644,7 +691,7 @@ ksyscall_exec:;
 	}
 
 	ksu_install_su_fd(); // ksu#3679
-	pr_info("su_compat: %s su->%s!%s\n", fn_name, fd_path, (is_compat_task()) ? " [compat]" : "");
+	pr_info_once("su_compat: %s su->%s!%s\n", fn_name, fd_path, (is_compat_task()) ? " [compat]" : "");
 	if (IS_ENABLED(CONFIG_KSU_DEBUG))
 		pr_info("su_compat: ksyscall(execve, \"%s\", 0x%lx, 0x%lx);\n", fd_path, (uintptr_t)argv, (uintptr_t)envp);
 
@@ -661,7 +708,7 @@ ksyscall_exec:;
 	 * put fd install before return but thats kinda too much.
 	 */
 	ksu_install_su_fd(); // ksu#3679
-	pr_info("su_compat: %s su->%s!\n", fn_name, fd_path);
+	pr_info_once("su_compat: %s su->%s!\n", fn_name, fd_path);
 
 	if (IS_ENABLED(CONFIG_KSU_DEBUG))
 		pr_info("su_compat: kernel_execve(\"%s\", 0x%lx, 0x%lx);\n", fd_path, (uintptr_t)argv, (uintptr_t)envp);
@@ -697,7 +744,7 @@ static __always_inline void ksu_sucompat_user_execve(const char __user **filenam
 		return;
 
 	// failure path
-	pr_info("su_compat: %s su->sh!%s\n", syscall_name, (is_compat_task()) ? " [compat]" : "" );
+	pr_info_once("su_compat: %s su->sh!%s\n", syscall_name, (is_compat_task()) ? " [compat]" : "" );
 	*filename_user = sh_user_path();
 	return;
 }
@@ -715,7 +762,7 @@ static __always_inline void ksu_sucompat_user_common(const char __user **filenam
 	if (!__builtin_strcmp(syscall_name, "sys_newfstatat"))
 		write_sulog('s');
 
-	pr_info("su_compat: %s su->sh!%s\n", syscall_name, (is_compat_task()) ? " [compat]" : "" );
+	pr_info_once("su_compat: %s su->sh!%s\n", syscall_name, (is_compat_task()) ? " [compat]" : "" );
 	*filename_user = sh_user_path();
 	return;
 }
@@ -803,7 +850,7 @@ static __always_inline void ksu_sucompat_kernel_execve(int *restrict fd, void **
 		return;
 
 	// failure path
-	pr_info("su_compat: %s su->sh!%s\n", function_name, (is_compat_task()) ? " [compat]" : "" );
+	pr_info_once("su_compat: %s su->sh!%s\n", function_name, (is_compat_task()) ? " [compat]" : "" );
 	constexpr char sh[16] = SH_PATH;
 	memcpy_inline(*filename_ptr, sh, sizeof(sh));
 	return;

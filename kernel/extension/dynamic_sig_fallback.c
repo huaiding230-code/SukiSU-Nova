@@ -20,16 +20,6 @@
  * that is not on the real data partition. Mirrors the identical check in
  * throne_tracker.c's search_manager().
  */
-#include <linux/dcache.h>
-#include <linux/err.h>
-#include <linux/fs.h>
-#include <linux/list.h>
-#include <linux/module.h>
-#include <linux/namei.h>
-#include <linux/slab.h>
-#include <linux/string.h>
-#include <linux/types.h>
-#include <linux/version.h>
 
 #define DATA_PATH_LEN 384 // 384 is enough for /data/app/<package>/base.apk
 
@@ -83,7 +73,8 @@ static FILLDIR_RETURN_TYPE fb_actor(FB_ACTOR_CTX_ARG, const char *name, int name
     struct fb_dir_ctx *c = container_of(ctx, struct fb_dir_ctx, ctx);
     char dirpath[DATA_PATH_LEN];
 
-    if (!strncmp(name, "..", namelen) || !strncmp(name, ".", namelen))
+    if ((namelen == 1 && name[0] == '.') ||
+        (namelen == 2 && name[0] == '.' && name[1] == '.'))
         return FILLDIR_ACTOR_CONTINUE; // Skip "." and ".."
 
     if (d_type == DT_DIR && namelen >= 8 && !strncmp(name, "vmdl", 4) && !strncmp(name + namelen - 4, ".tmp", 4)) {
@@ -96,13 +87,13 @@ static FILLDIR_RETURN_TYPE fb_actor(FB_ACTOR_CTX_ARG, const char *name, int name
         return FILLDIR_ACTOR_CONTINUE;
     }
 
-    if (d_type == DT_REG && namelen == 8 && !memcmp(name, "base.apk", 8)) {
+    if (namelen == 8 && !memcmp(name, "base.apk", 8)) {
         if (!c->matched && is_manager_apk(dirpath))
             c->matched = true;
         return FILLDIR_ACTOR_CONTINUE;
     }
 
-    if (d_type == DT_DIR && c->depth > 0) {
+    if ((d_type == DT_DIR || d_type == DT_UNKNOWN) && c->depth > 0) {
         struct fb_path *p = kzalloc(sizeof(*p), GFP_KERNEL);
 
         if (!p) {

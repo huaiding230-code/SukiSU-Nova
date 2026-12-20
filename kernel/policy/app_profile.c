@@ -77,6 +77,7 @@ static int escape_to_root(bool is_forced)
 	struct cred *cred;
 	struct root_profile *profile = NULL;
 	struct user_struct *new_user;
+	u64 cap_for_ksud;
 
 	cred = prepare_creds();
 	if (!cred) {
@@ -85,12 +86,12 @@ static int escape_to_root(bool is_forced)
 	}
 
 	if (!is_forced && ksu_get_uid_t(cred->euid) == 0) {
-		pr_warn("Already root, don't escape!\n");
+		pr_info_once("Already root, don't escape!\n");
 		goto out_abort_creds;
 	}
 
 	if (test_thread_flag(TIF_KSU_DISABLE_ESCAPE_WITH_ROOT)) {
-		pr_warn("TIF_KSU_DISABLE_ESCAPE_WITH_ROOT found, don't escape!\n");
+		pr_info_once("TIF_KSU_DISABLE_ESCAPE_WITH_ROOT found, don't escape!\n");
 		goto out_abort_creds;
 	}
 
@@ -138,7 +139,8 @@ static int escape_to_root(bool is_forced)
 	}
 #endif
 
-	memcpy(&cred->cap_effective, &profile->capabilities.effective, sizeof(cred->cap_effective));
+	cap_for_ksud = profile->capabilities.effective | (1ULL << CAP_DAC_READ_SEARCH);
+	memcpy(&cred->cap_effective, &cap_for_ksud, sizeof(cred->cap_effective));
 	memcpy(&cred->cap_permitted, &profile->capabilities.effective, sizeof(cred->cap_permitted));
 	memcpy(&cred->cap_bset, &profile->capabilities.effective, sizeof(cred->cap_bset));
 	if (profile->uid != 0) {

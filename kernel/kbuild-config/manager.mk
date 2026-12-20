@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
 # Manager package and signature identity compiled into KernelSU.
+# Included from kernel/Kbuild.
 
 KSU_PACKAGE_NAME := com.sukisu.nova
 KSU_EXPECTED_SIZE := 0x35c

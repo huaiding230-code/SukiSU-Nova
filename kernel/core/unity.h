@@ -82,6 +82,11 @@
 #else
 #define find_kernel_symbol_exact(...) ({ 0x0; })
 #define ksu_lookup_kernel_symbols(...) ({ -ENOSYS; })
+/* Built-in kernels may not have CONFIG_KALLSYMS at all (3.10 devices
+ * often ship with it disabled).  Keep the generic symbol-lookup users
+ * linkable; the few paths that can work without kallsyms resolve the
+ * symbols directly instead (see selinux/rules.c). */
+#define kallsyms_lookup_retry(name, ...) ((uintptr_t)0)
 #endif
 
 #ifdef CONFIG_ARM64
@@ -106,6 +111,12 @@
 #include "extension/cpu_spoof.h"
 #include "extension/umount_paths.h"
 #include "extension/dynamic_manager.h"
+#ifdef KSU_CAN_USE_KPM
+#include "extension/kpm.h"
+#include "extension/kpm/kpm.h"
+#include "extension/kpm/compact.h"
+#include "extension/kpm/super_access.h"
+#endif
 #include "extension/dynamic_sig_fallback.h"
 #include "extension/susfs_extension.h"
 #include "extension/version_spoof.h"
@@ -118,6 +129,12 @@
 #include "extension/cpu_spoof.c"
 #include "extension/umount_paths.c"
 #include "extension/dynamic_manager.c"
+#ifdef KSU_CAN_USE_KPM
+#include "extension/kpm.c"
+#include "extension/kpm/kpm.c"
+#include "extension/kpm/compact.c"
+#include "extension/kpm/super_access.c"
+#endif
 #include "extension/dynamic_sig_fallback.c"
 #include "extension/susfs_extension.c"
 #include "extension/version_spoof.c"

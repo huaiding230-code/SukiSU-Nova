@@ -14,6 +14,12 @@
 #ifndef __KSU_H_KERNEL_COMPAT
 #define __KSU_H_KERNEL_COMPAT
 
+/* 3.10 compat: get_random_u32() only exists since 4.11 */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 11, 0) && !defined(get_random_u32)
+#include <linux/random.h>
+#define get_random_u32() ((u32)get_random_int())
+#endif
+
 #if LINUX_VERSION_CODE < KERNEL_VERSION (4, 18, 0)
 #include "compat/linux_overflow.h"
 #endif
@@ -28,6 +34,11 @@
 
 #ifndef WRITE_ONCE
 #define WRITE_ONCE(x, y) (*(volatile typeof(x) __may_alias *)&(x) = (typeof(x) __may_alias)(y))
+#endif
+
+/* 3.10/4.4 do not provide u64_to_user_ptr(); KPM uses the 64-bit handle ABI. */
+#ifndef u64_to_user_ptr
+#define u64_to_user_ptr(x) ((void __user *)(uintptr_t)(x))
 #endif
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(3, 14, 0) && !defined(smp_store_release)
@@ -79,6 +90,8 @@ static void ksu_kvfree(const void *buf)
 		kfree(buf);
 }
 #define kvfree ksu_kvfree
+/* kvzalloc landed together with kvmalloc in 4.12; reuse the fallback above. */
+#define kvzalloc(size, flags) kvmalloc((size), (flags) | __GFP_ZERO)
 #endif
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 18, 0)
@@ -352,13 +365,13 @@ struct ksu_static_key_true_false { struct static_key key; };
 #endif
 
 /*
- * KPM (extension/kpm) relies on kernel interfaces that are only supported
- * on 5.10+. Compile its call sites out entirely below that, regardless of
- * CONFIG_KPM, so 3.x/4.x/5.4 trees never pull in its headers, code or
- * runtime hooks. CPU spoof is not gated: cpu_spoof.c selects the kernel
- * ABI it needs per version and works back to 3.4.
+ * KPM (extension/kpm) relies on kernel interfaces that are supported from
+ * 3.10 onwards.  Compile its call sites out below that, regardless of
+ * CONFIG_KPM, so older trees never pull in its headers, code or runtime
+ * hooks.  CPU spoof is not gated: cpu_spoof.c selects the kernel ABI it needs
+ * per version and works back to 3.4.
  */
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 10, 0)
 #define KSU_CAN_USE_KPM
 #endif
 
