@@ -17,8 +17,9 @@ enum ksu_feature_id {
 	 */
 	KSU_FEATURE_MOUNT_HIDE = 16,
 
-	/* 10003 reserved: AVC audit-log spoofing was removed. */
-	KSU_FEATURE_MAX = 10004
+	KSU_FEATURE_AVC_SPOOF = 10003,
+
+	KSU_FEATURE_MAX
 };
 
 #endif

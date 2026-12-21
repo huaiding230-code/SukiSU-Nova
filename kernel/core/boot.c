@@ -111,6 +111,7 @@ static int __init kernelsu_init(void)
 	ksu_adb_root_init();
 #endif
 	ksu_selinux_hide_init();
+	ksu_avc_spoof_init();
 	ksu_shell_su_adb_only_init();
 
 	ksu_supercalls_init();

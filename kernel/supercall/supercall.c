@@ -108,27 +108,11 @@ int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user 
 			susfs_set_hide_sus_mnts_for_non_su_procs(arg);
 			return 0;
 #endif // CONFIG_KSU_SUSFS_SUS_MOUNT
-#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
-		case CMD_SUSFS_ADD_SUS_KSTAT:
-			susfs_add_sus_kstat(arg);
-			return 0;
-		case CMD_SUSFS_UPDATE_SUS_KSTAT:
-			susfs_update_sus_kstat(arg);
-			return 0;
-		case CMD_SUSFS_ADD_SUS_KSTAT_STATICALLY:
-			susfs_add_sus_kstat(arg);
-			return 0;
-#endif // CONFIG_KSU_SUSFS_SUS_KSTAT
 #ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
 		case CMD_SUSFS_SET_UNAME:
 			susfs_set_uname(arg);
 			return 0;
 #endif // CONFIG_KSU_SUSFS_SPOOF_UNAME
-#ifdef CONFIG_KSU_SUSFS_ENABLE_LOG
-		case CMD_SUSFS_ENABLE_LOG:
-			susfs_enable_log(arg);
-			return 0;
-#endif // CONFIG_KSU_SUSFS_ENABLE_LOG
 #ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
 		case CMD_SUSFS_SET_CMDLINE_OR_BOOTCONFIG:
 			susfs_set_cmdline_or_bootconfig(arg);
@@ -139,19 +123,6 @@ int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user 
 			susfs_add_open_redirect(arg);
 			return 0;
 #endif // CONFIG_KSU_SUSFS_OPEN_REDIRECT
-#ifdef CONFIG_KSU_SUSFS_SUS_MAP
-		case CMD_SUSFS_ADD_SUS_MAP:
-			susfs_add_sus_map(arg);
-			return 0;
-#endif // CONFIG_KSU_SUSFS_SUS_MAP
-#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
-		case CMD_SUSFS_SET_PRIORITY_UID_FILTER:
-			susfs_set_priority_uid_filter(arg);
-			return 0;
-#endif // CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
-		case CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING:
-			susfs_set_avc_log_spoofing(arg);
-			return 0;
 		case CMD_SUSFS_SHOW_ENABLED_FEATURES:
 			susfs_get_enabled_features(arg);
 			return 0;

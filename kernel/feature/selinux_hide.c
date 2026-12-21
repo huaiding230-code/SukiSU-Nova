@@ -23,6 +23,7 @@
  *	sel_open_handle_status
  *	selinux_transaction_write
  *	selinux_setprocattr
+ *	slow_avc_audit (attempt, not available upstream)
  *
  *  our goal for this one is to be self contained as much as possible
  *  with only one call from ksu's initcall.
@@ -570,6 +571,8 @@ page_ok:
 
 	// selinux_setprocattr hook init is on lsm.
 	
+	// feature/avc_audit.h
+	ksu_init_slow_avc_audit_hook();
 
 	return 0;
 }
