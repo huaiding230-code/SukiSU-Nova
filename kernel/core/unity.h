@@ -99,7 +99,6 @@
 #include "hook/kprobes.h"
 #endif
 
-#include "feature/avc_audit.h"
 #include "sulog/ring.h"
 #include "supercall/toolkit.h"
 
@@ -122,7 +121,6 @@
 #include "extension/version_spoof.h"
 #include "feature/uts_spoof.h"
 #include "feature/mount_hide.h"
-#include "feature/avc_spoof.h"
 
 // unity build
 #include "extension/extension.c"
@@ -138,7 +136,6 @@
 #include "extension/dynamic_sig_fallback.c"
 #include "extension/susfs_extension.c"
 #include "extension/version_spoof.c"
-#include "feature/avc_spoof.c"
 #include "feature/uts_spoof.c"
 #include "feature/mount_hide.c"
 

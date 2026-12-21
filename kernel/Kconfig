@@ -184,14 +184,6 @@ config KSU_SUSFS_SUS_MOUNT
 	  - Allow hiding all sus mounts from /proc/self/[mounts|mountinfo|mountstat] for non-su processes.
 	  - Effective only on zygote/zygote_next spawned user app process that is marked with TIF_PROC_UMOUNTED.
 
-config KSU_SUSFS_SUS_KSTAT
-	bool "Enable to spoof suspicious kstat"
-	depends on KSU_SUSFS
-	default y
-	help
-	  - Allow spoofing the kstat of user-defined file/directory.
-	  - Effective on all processes with (uid % 100000) >= 10000.
-
 config KSU_SUSFS_SPOOF_UNAME
 	bool "Enable to spoof uname"
 	depends on KSU_SUSFS
@@ -199,13 +191,6 @@ config KSU_SUSFS_SPOOF_UNAME
 	help
 	  - Allow spoofing the string returned by uname syscall to user-defined string.
 	  - Effective on all processes.
-
-config KSU_SUSFS_ENABLE_LOG
-	bool "Enable logging susfs log to kernel"
-	depends on KSU_SUSFS
-	default y
-	help
-	  - Allow logging susfs log to kernel, uncheck it to completely disable all susfs log.
 
 config KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
 	bool "Enable to automatically hide ksu and susfs symbols from /proc/kallsyms"
@@ -231,28 +216,7 @@ config KSU_SUSFS_OPEN_REDIRECT
 	  - Allow redirecting a target path to be opened with another user-defined path.
 	  - Both target path and redirected path must be existed before they can be added to the kernel.
 	  - Users have to take care of the selinux permission of both target path and redirected path by themselves.
-	  - OPEN_REDIRECT does not bypass some detections by default, but users can work with SUS_KSTAT to bypass them.
 	  - Effective only on processes with pre-defined uid scheme.
-
-config KSU_SUSFS_SUS_MAP
-	bool "Enable to hide some mmapped real file from different proc maps interfaces"
-	depends on KSU_SUSFS
-	default y
-	help
-	  - Allow hiding mmapped real file from /proc/<pid>/[maps|smaps|smaps_rollup|map_files|mem|pagemap]
-	  - It does NOT support hiding for anon memory.
-	  - It does NOT hide any inline hooks or plt hooks cause by the injected library itself.
-	  - It may not be able to evade detections by apps that implement a good injection detection.
-	  - Effective only on zygote/zygote_next spawned user app process that is marked with TIF_PROC_UMOUNTED
-	    and with (uid % 100000) >= 10000.
-
-config KSU_SUSFS_PRIORITY_UID_FILTER
-	bool "Enable to allow adding user-defined uids that will be hidden from getpriority/setpriority/ioprio_get/ioprio_set syscall"
-	depends on KSU_SUSFS
-	default y
-	help
-	  - Allow hiding user-defined uids from syscalls like getpriority/setpriority/ioprio_get/ioprio_set.
-	  - Effective on all processes with uid >= 10000.
 
 endmenu
 
